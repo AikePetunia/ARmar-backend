@@ -6,18 +6,54 @@
 
 import * as cheerio from "cheerio";
 import axios from "axios";
-import { parsePrice, hashCode } from "./utils/utils.mjs";
+import pLimit from "p-limit";
+import { parsePrice, hashCode, joinUrl } from "./utils/utils.mjs";
 // import { convertImage } from "./utils/convertAndUploadImage.mjs";
+export const PAGES_PER_STORE = 2;
+export const PAGE_DELAY_MS = 500;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 const scraperClient = axios.create({
-	timeout: 30000, // 15 segundos máximo antes de abortar si el server no responde
+	timeout: 30000, // 30 segundos máximo antes de abortar si el server no responde
 	headers: {
-		"User-Agent": "ARmar/0.1 [https://aike.tech, discord: venus.s.s]",
+		"User-Agent": "ARmar/0.1 [https://aike-is-a.dev.ar, discord: aike.milanesa]",
 		Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 		"Accept-Language": "es-ES,es;q=0.9",
 		Connection: "keep-alive",
 	},
 });
 
+
+// scrapea todas las paginas/categorias/urls de una tienda dada.
+export async function scrapeCheerioStore(config, seen, runId) {
+	const pageLimit = pLimit(PAGES_PER_STORE);
+	const pace = { delay: PAGE_DELAY_MS }; // se duplica si la tienda nos responde 429
+	const base = config.store_url;
+
+	const scrapePage = async (path) => {
+		const url = joinUrl(base, path);
+		let res = await cheerioAxiosScraping(url, base, config, seen, runId);
+		if (res.failed && (res.status === 429 || res.status === 503)) {
+			pace.delay = Math.min(pace.delay * 2, 5000);
+			await sleep(pace.delay * 2);
+			res = await cheerioAxiosScraping(url, base, config, seen, runId);
+		}
+		await sleep(pace.delay);
+		return res;
+	};
+
+	const results = await Promise.all(config.pages.map((p) => pageLimit(() => scrapePage(p))));
+	const failed = results.filter((r) => r.failed);
+	return {
+		products: results.flatMap((r) => r.products),
+		pagesFailed: failed.length,
+		failedStatuses: [...new Set(failed.map((r) => r.status ?? "timeout"))],
+		// 404/410: la página no existe, un navegador tampoco la va a encontrar
+		retryable: config.pages.filter((_, i) => results[i].failed && ![404, 410].includes(results[i].status)),
+	};
+}
+
+// Scrapea una pagina de una categoria. 
 export async function cheerioAxiosScraping(
 	url,
 	store_base_url,
@@ -26,14 +62,12 @@ export async function cheerioAxiosScraping(
 	runId = Date.now()
 ) {
 	try {
-		console.log("[Cheerio] Extrayendo productos desde:", url);
 		const response = await scraperClient.get(url);
 		const html = response.data;
 
 		const $ = cheerio.load(html);
 		const products = [];
 		const storeId = config.store_id;
-		const attributes = ["data-src", "data-lazy-src", "srcset", "src"];
 
 		const nodes = $(config.selectors.productWrapper).toArray();
 
@@ -44,11 +78,13 @@ export async function cheerioAxiosScraping(
 			if (!titleRaw || !productUrl) continue;
 
 			const imgElement = $(element).find(config.selectors.image_url);
+			// Sin imagen => "" (antes imageUrl.trim() rompía y se perdía TODA la página).
 			const imageUrl =
 				imgElement.attr("src") ||
 				imgElement.attr("data-src") ||
 				imgElement.attr("data-lazy-src") ||
-				imgElement.attr("srcset");
+				imgElement.attr("srcset") ||
+				"";
 
 			const priceText = $(element).find(config.selectors.price).text().trim();
 
@@ -66,7 +102,7 @@ export async function cheerioAxiosScraping(
 				product_url: productUrl,
 				title_raw: titleRaw,
 				image_url: imageUrl,
-				has_image: imageUrl.trim() != "",
+				has_image: imageUrl.trim() !== "",
 				stock_status: true,
 				product_tags: [],
 				last_price: parsePrice(priceText),
@@ -75,11 +111,11 @@ export async function cheerioAxiosScraping(
 				last_run_id: runId,
 			});
 		}
-		return products;
+		return { products, failed: false, status: response.status };
 	} catch (error) {
 		// Axios guarda el status en error.response.status si el server respondió con error
-		const status = error.response ? error.response.status : "Network/Timeout";
-		console.error(`[${status}] failed extracting ${url}:`, error.message);
-		return [];
+		const status = error.response ? error.response.status : null;
+		console.error(`[${status ?? "Network/Timeout"}] failed extracting ${url}: ${error.message}`);
+		return { products: [], failed: true, status };
 	}
 }

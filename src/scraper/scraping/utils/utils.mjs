@@ -1,3 +1,19 @@
+// Arma la URL final de una categoría a partir de store_url + path, sin importar cómo estén escritos
+// (barras de más o de menos, espacios, o un path que ya es una URL completa).
+export function joinUrl(base, path = "") {
+	const cleanBase = base.trim();
+	const cleanPath = path.trim();
+	// bases tipo "https://tienda.com/productos?" reciben parámetros, no segmentos
+	if (cleanBase.endsWith("?") && !/^https?:\/\//i.test(cleanPath)) return cleanBase + cleanPath;
+
+	// la barra final de la base hace que el path se agregue y no reemplace el último segmento
+	const root = new URL(cleanBase.replace(/\/*$/, "/"));
+	const relative = cleanPath.startsWith("?") ? cleanPath : cleanPath.replace(/^\/+/, "");
+	const url = new URL(relative, root);
+	url.pathname = url.pathname.replace(/\/{2,}/g, "/");
+	return url.href;
+}
+
 export function parsePrice(priceStr) {
 	if (!priceStr) return null;
 	const raw = priceStr;

@@ -1,138 +1,202 @@
 import pLimit from "p-limit";
-import { cheerioAxiosScraping } from "./cheerioAxiosScraping.mjs";
-import { fetchScraping } from "./fetchScraping.mjs";
-import { storesInformation } from "../config/storesInformation.mjs";
 import fs from "fs/promises";
-import { createClient } from "@supabase/supabase-js";
-import dotenv from "dotenv";
+import { scrapeCheerioStore, PAGES_PER_STORE, PAGE_DELAY_MS } from "./cheerioAxiosScraping.mjs";
+import { fetchScraping } from "./fetchScraping.mjs";
 import { PlaywrightScraping } from "./playwrightScraping.mjs";
-dotenv.config();
+import { storesInformation } from "../config/storesInformation.mjs";
+import { saveProducts, incrementMissing, purgeProducts } from "../db/products.mjs";
 
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY);
+// ============
+//   Ajustes
+// ============
+const STORE_CONCURRENCY = 8;
+const MAX_FAILED_RATIO_FOR_MISSING = 0.2; // si falló más de este % de páginas, no se aumenta missing: el problema es nuestro, no que el producto dejó de existir
+const STORE_TO_TEST = null; // ej: "logg" o ["logg", "katech"]. null = todas
+const SAVE_DATA_TO_LOCAL = false; // si es true, guarda datos también en ./data como archivo local. Siempre guardamos los datos en la db
+const secs = (ms) => (ms / 1000).toFixed(1);
 
-async function loadFailedStores() {
-	try {
-		const content = await fs.readFile("./data/failedStores.json", "utf-8");
-		return JSON.parse(content);
-	} catch (error) {
-		console.log("failed to load failed stores", error);
-		return [];
+// entra tienda por tienda, y dentro, categoria por categoria 
+export async function scrapeStores({ only = STORE_TO_TEST } = {}) {
+	const startedAt = Date.now();
+	const onlyStores = only ? new Set([only].flat()) : null;
+
+	const all = Object.entries(storesInformation);
+	const skipped = all.filter(([, c]) => c.disabled);
+	let entries = all.filter(([name, c]) => !c.disabled && (!onlyStores || onlyStores.has(name)));
+	if (onlyStores && entries.length === 0) throw new Error(`Ninguna tienda habilitada coincide con: ${[...onlyStores]}`);
+
+	console.log(
+		`Scraping ${entries.length} stores (${skipped.length} disabled) | ` +
+			`${STORE_CONCURRENCY} stores in parallel, ${PAGES_PER_STORE} pages each, ${PAGE_DELAY_MS}ms delay`
+	);
+
+	const seen = new Set();
+	const storeLimit = pLimit(STORE_CONCURRENCY);
+	const playwrightLimit = pLimit(1); // Chromium es pesado
+	const stats = await Promise.all(
+		entries.map(([name, config]) => storeLimit(() => scrapeOneStore(name, config, seen, playwrightLimit)))
+	);
+
+	const allProducts = stats.flatMap((s) => s.products_list);
+	if (SAVE_DATA_TO_LOCAL) {
+		await fs.mkdir("./data/raw", { recursive: true });
+		await fs.writeFile("./data/raw/allProducts.json", JSON.stringify(allProducts, null, 2));
+		await fs.writeFile(
+			"./data/failedStores.json",
+			JSON.stringify(stats.filter((s) => s.status !== "ok").map((s) => s.store), null, 2)
+		);
 	}
+
+	// Probando tiendas sueltas no se toca missing ni se borra nada
+	let deleted = null;
+	if (!onlyStores) {
+		// solo si la tienda respondió bien: ahí sí tiene sentido decir "este producto ya no apareció"
+		await incrementMissing(
+			stats.filter((s) => s.trackMissing).map((s) => ({ store_id: configId(s.store), run_id: s.runId }))
+		);
+		deleted = await purgeProducts();
+	}
+
+	const summary = buildSummary(stats, skipped.length, Date.now() - startedAt, deleted);
+	await writeSummary(summary, stats);
+	return summary;
 }
 
-const limit = pLimit(5);
-const storesEntries = Object.entries(storesInformation); // esto es el nombre de la tienda en su config (armyTech: new SiteConfig)
-const allProducts = [];
-const storeRuns = [];
-const storeToTest = null; // por nombre de entrada, usar null para ignorar
-const storeAmountToTest = 999;
-const storePagesToTest = 999;
-const failedStores = await loadFailedStores();
-const globalSeen = new Set();
-let i = 0;
+async function cheerioThenPlaywright(storeName, config, seen, runId, stat, playwrightLimit) {
+	stat.pages = config.pages.length;
+	const cheerio = await scrapeCheerioStore(config, seen, runId);
+	stat.pagesFailed = cheerio.pagesFailed;
+	stat.failedStatuses = cheerio.failedStatuses;
 
-// entra tienda por tienda, y dentro de cada tienda entra categoría por categoría
-export async function scrapeStores() {
-	for (const [storeName, config] of storesEntries) {
-		if (i >= storeAmountToTest) break;
-		if (storeToTest && storeName !== storeToTest) continue;
+	// si no trajo nada de toda la tienda, se prueban todas las páginas; si no, solo las que fallaron
+	const retry = cheerio.products.length === 0 ? config.pages : cheerio.retryable;
+	if (retry.length === 0) return cheerio.products;
 
-		const runId = Date.now();
-		const storeTasks = [];
-		const store_base_url = config.store_url;
+	console.log(`${storeName}: pruebo Playwright en ${retry.length} páginas`);
+	const fallback = await playwrightFallback(config, retry, seen, runId, playwrightLimit);
+	stat.pagesFailed -= cheerio.retryable.filter((p) => !fallback.failedPages.includes(p)).length;
+	return cheerio.products.concat(fallback.products);
+}
 
-		if (config.public_fetching_url && config.strategy === "FETCH") {
-			console.log("Public fetching con", storeName);
-			storeTasks.push(limit(() => fetchScraping(config, runId)));
-		} else if (config.strategy === "CHEERIO") {
-			let j = 0;
+async function scrapeOneStore(storeName, config, seen, playwrightLimit) {
+	const started = Date.now();
+	const runId = Date.now();
+	const stat = {
+		store: storeName,
+		strategy: config.strategy,
+		pages: 0,
+		pagesFailed: 0,
+		failedStatuses: [],
+		products: 0,
+		saved: 0,
+		seconds: 0,
+		status: "ok",
+		error: null,
+		trackMissing: false,
+		runId,
+	};
 
-			storeRuns.push({ store_id: config.store_id, run_id: runId });
-
-			for (const categoryPath of config.pages) {
-				if (j >= storePagesToTest) break;
-				let fullCategoryUrl = store_base_url + categoryPath;
-				storeTasks.push(
-					limit(() =>
-						cheerioAxiosScraping(fullCategoryUrl, store_base_url, config, globalSeen, runId)
-					)
-				);
-				j++;
+	let products = [];
+	try {
+		if (config.strategy === "FETCH" && config.public_fetching_url) {
+			stat.pages = 1;
+			products = (await fetchScraping(config, runId)) ?? [];
+			if (products.length === 0) {
+				console.log(`${storeName}: fetch sin productos, pruebo Cheerio`);
+				products = await cheerioThenPlaywright(storeName, config, seen, runId, stat, playwrightLimit);
 			}
+		} else if (config.strategy === "CHEERIO") {
+			products = await cheerioThenPlaywright(storeName, config, seen, runId, stat, playwrightLimit);
+			stat.trackMissing =
+				products.length > 0 && stat.pagesFailed / Math.max(stat.pages, 1) <= MAX_FAILED_RATIO_FOR_MISSING;
+		} else if (config.strategy === "PLAYWRIGHT") {
+			stat.pages = config.pages.length;
+			products = await playwrightLimit(() =>
+				new PlaywrightScraping(config, runId, seen, config.store_url).scrapeProducts()
+			);
 		}
 
-		let storeResults = await Promise.all(storeTasks);
-		let storeProducts = storeResults.flat();
+		products = [...new Map(products.map((p) => [p.listing_id, p])).values()];
+		stat.products = products.length;
 
-		if (storeProducts.length === 0 && config.strategy === "PLAYWRIGHT") {
-			console.log("Playwright con", storeName);
-			const scraper = new PlaywrightScraping(config, runId, globalSeen, store_base_url);
-			storeProducts = await scraper.scrapeProducts();
-		}
-
-		if (storeProducts.length != 0) {
-			await fs.writeFile(`./data/raw/${storeName}.json`, JSON.stringify(storeProducts, null, 2));
+		if (products.length === 0) {
+			stat.status = "no-products";
 		} else {
-			failedStores.push(storeName);
-			await fs.writeFile(`./data/failedStores.json`, JSON.stringify(failedStores, null, 2));
+			if (SAVE_DATA_TO_LOCAL) {
+				await fs.writeFile(`./data/raw/${storeName}.json`, JSON.stringify(products, null, 2));
+			}
+			stat.saved = await saveProducts(products);
 		}
-
-		allProducts.push(...storeProducts);
-		await fs.writeFile(`./data/raw/allProducts.json`, JSON.stringify(allProducts, null, 2));
-		i++;
-
-		// inserto datos a supabase
-		const uniqueProductsByListingId = [
-			...new Map(allProducts.map((product) => [product.listing_id, product])).values(),
-		];
-
-		const { data, error } = await supabase
-			.from("products")
-			.upsert(uniqueProductsByListingId)
-			.select();
-
-		if (error) throw error;
-	}
-
-	await increment_missing();
-	await purge_products();
-}
-
-await scrapeStores();
-/*
-Por tienda, tiene un "id de sesion", si en esa sesion, un producto no volvio a aparecer, incrementa missing.
-->Criterios para desaparecer del front un producto:
-last_scraped_at > 1 día y missing > 5..
-Esto hace que un producto no este más en stock.
-->Criterio para sacar un producto de la DB
-como no cago plata para mantener un DB cara xd, voy a tomar de criterio.
-last_scraped_at > 7 día
-missing > 30.
-*/
-async function increment_missing() {
-	console.log("updating missing counters...");
-	for (const run of storeRuns) {
-		const { error: rpcError } = await supabase.rpc("increment_missingv2", {
-			p_store_id: run.store_id,
-			p_current_run_id: run.run_id,
-		});
-
-		if (rpcError) {
-			console.error(`Error incrementando missing para tienda ${run.store_id}:`, rpcError);
-		}
-	}
-	console.log("missing counters updated");
-}
-
-async function purge_products() {
-	try {
-		console.log("trying to delete old products...");
-		const { data, error } = await supabase.rpc("purge_products", {
-			p_days_old: 7,
-			p_missing_min: 30,
-		});
-		console.log(`deleted ${data} products`);
 	} catch (e) {
-		console.log("error deleting product.");
+		stat.status = "error";
+		stat.error = e?.message ?? String(e);
+	}
+
+	stat.seconds = (Date.now() - started) / 1000;
+	stat.products_list = products;
+	const failedInfo = stat.pagesFailed ? ` (${stat.pagesFailed} failed: ${stat.failedStatuses.join(",")})` : "";
+	console.log(
+		`[${stat.status.toUpperCase()}] ${storeName}: pages ${stat.pages}${failedInfo} | ` +
+			`products ${stat.products} | saved in DB ${stat.saved} | ${stat.seconds.toFixed(1)}s` +
+			(stat.error ? ` | ERROR: ${stat.error}` : "")
+	);
+	return stat;
+}
+
+// si falla fetch -> usa cheerio, si falla cheerio -> usa playwright, ya si falla playwright, realmente la pagina esta mal. 
+async function playwrightFallback(config, pages, seen, runId, playwrightLimit) {
+	return playwrightLimit(async () => {
+		const scraper = new PlaywrightScraping({ ...config, pages }, runId, seen, config.store_url, { rawHref: true });
+		const products = await scraper.scrapeProducts();
+		return { products, failedPages: scraper.failedPages };
+	});
+}
+
+const configId = (storeName) => storesInformation[storeName].store_id;
+
+// just info dump.
+
+function buildSummary(stats, disabledCount, ms, deleted) {
+	const sum = (k) => stats.reduce((a, s) => a + (s[k] || 0), 0);
+	return {
+		stores: stats.length,
+		disabled: disabledCount,
+		storesOk: stats.filter((s) => s.status === "ok").length,
+		storesNoProducts: stats.filter((s) => s.status === "no-products").length,
+		storesError: stats.filter((s) => s.status === "error").length,
+		pages: sum("pages"),
+		pagesFailed: sum("pagesFailed"),
+		products: sum("products"),
+		saved: sum("saved"),
+		deleted,
+		seconds: ms / 1000,
+	};
+}
+
+async function writeSummary(s, stats) {
+	console.log("\n================ SUMMARY ================");
+	console.log(
+		`stores: ${s.storesOk} ok, ${s.storesNoProducts} without products, ${s.storesError} errors (${s.disabled} disabled)\n` +
+			`pages: ${s.pages} (${s.pagesFailed} failed)\n` +
+			`products scraped: ${s.products} | upserted in DB: ${s.saved} | purged: ${s.deleted ?? "?"}\n` +
+			`total time: ${secs(s.seconds * 1000)}s (${(s.seconds / 60).toFixed(1)} min)`
+	);
+	const bad = stats.filter((x) => x.status !== "ok");
+	if (bad.length) console.log("stores to look at:", bad.map((x) => `${x.store}(${x.status})`).join(", "));
+
+	if (process.env.GITHUB_STEP_SUMMARY) {
+		const rows = [...stats]
+			.sort((a, b) => b.seconds - a.seconds)
+			.map(
+				(x) =>
+					`| ${x.store} | ${x.status} | ${x.pages} | ${x.pagesFailed} | ${x.products} | ${x.saved} | ${x.seconds.toFixed(0)} |`
+			)
+			.join("\n");
+		const md =
+			`## Scrape summary\n\n` +
+			`**${s.products}** products scraped, **${s.saved}** upserted in DB, ${s.pagesFailed}/${s.pages} pages failed, ` +
+			`${(s.seconds / 60).toFixed(1)} min.\n\n` +
+			`| store | status | pages | failed | products | saved | seconds |\n|---|---|---|---|---|---|---|\n${rows}\n`;
+		await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, md);
 	}
 }

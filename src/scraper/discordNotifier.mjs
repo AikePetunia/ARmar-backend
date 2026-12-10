@@ -1,6 +1,8 @@
 import dotenv from "dotenv";
 dotenv.config();
 
+// obsolete.
+
 let SELECTED_NOTIFICATOR;
 
 export async function sendDiscordNotification({ type, taskName, status, stats = {} }) {

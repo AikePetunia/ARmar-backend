@@ -1,9 +1,11 @@
 import { chromium } from "playwright";
-import { hashCode, parsePrice } from "./utils/utils.mjs";
+import { hashCode, parsePrice, joinUrl } from "./utils/utils.mjs";
 // import { convertImage } from "./utils/convertAndUploadImage.mjs";
 
 export class PlaywrightScraping {
-	constructor(config, runId = Date.now(), seen = new Set(), store_base_url) {
+	constructor(config, runId = Date.now(), seen = new Set(), store_base_url, { rawHref = false } = {}) {
+		this.rawHref = rawHref; // true = guardar el href tal cual (igual que cheerio, así listing_id no cambia)
+		this.failedPages = [];
 		this.config = config;
 		this.runId = runId;
 		this.seen = seen;
@@ -34,12 +36,15 @@ export class PlaywrightScraping {
 					}
 
 					const products = await this.extractProductsFromPage(categoryUrl, storeId);
-					if (!products || products.length === 0) continue;
+					if (!products || products.length === 0) {
+						this.failedPages.push(page);
+						continue;
+					}
 
 					allProducts = allProducts.concat(products);
 				} catch (error) {
 					console.error(`Error in ${this.config.store_name}:`, error);
-					break;
+					this.failedPages.push(page); // una página rota no corta las demás
 				}
 			}
 		} finally {
@@ -53,27 +58,29 @@ export class PlaywrightScraping {
 		const { selectors } = this.config;
 		const rawProducts = await this.page.$$eval(
 			selectors.productWrapper,
-			(products, sel) => {
+			(products, { sel, rawHref }) => {
 				return products
 					.map((product) => {
 						const title_raw = product.querySelector(sel.title_raw)?.innerText?.trim();
-						const productUrl = product.querySelector(sel.product_url)?.href;
+						const link = product.querySelector(sel.product_url);
+						const productUrl = rawHref ? link?.getAttribute("href") : link?.href;
 
 						if (!title_raw || !productUrl) return null;
 
 						const imgElement = product.querySelector(sel.image_url);
 						const imageUrl =
-							imgElement.getAttribute("src") ||
-							imgElement.getAttribute("data-src") ||
-							imgElement.getAttribute("data-lazy-src") ||
-							imgElement.getAttribute("srcset");
+							imgElement?.getAttribute("src") ||
+							imgElement?.getAttribute("data-src") ||
+							imgElement?.getAttribute("data-lazy-src") ||
+							imgElement?.getAttribute("srcset") ||
+							"";
 						const priceText = product.querySelector(sel.price)?.innerText?.trim();
 
 						return { title_raw, productUrl, imageUrl, priceText };
 					})
 					.filter((product) => product !== null);
 			},
-			selectors
+			{ sel: selectors, rawHref: this.rawHref }
 		);
 
 		let products = [];
@@ -92,7 +99,7 @@ export class PlaywrightScraping {
 				product_url: raw.productUrl,
 				title_raw: raw.title_raw,
 				image_url: raw.imageUrl,
-				has_image: raw.imageUrl.trim() != "",
+				has_image: raw.imageUrl.trim() !== "",
 				stock_status: true,
 				product_tags: [],
 				last_price: parsePrice(raw.priceText),
@@ -105,8 +112,7 @@ export class PlaywrightScraping {
 	}
 
 	buildUrl(category) {
-		const { store_url } = this.config;
-		return `${store_url}${category}`;
+		return joinUrl(this.config.store_url, category);
 	}
 }
 
