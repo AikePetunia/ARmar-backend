@@ -1,5 +1,5 @@
 import { chromium } from "playwright";
-import { hashCode, parsePrice, joinUrl } from "./utils/utils.mjs";
+import { hashCode, parsePrice, joinUrl, pickImageUrl, IMAGE_ATTRIBUTES } from "./utils/utils.mjs";
 // import { convertImage } from "./utils/convertAndUploadImage.mjs";
 
 export class PlaywrightScraping {
@@ -58,7 +58,7 @@ export class PlaywrightScraping {
 		const { selectors } = this.config;
 		const rawProducts = await this.page.$$eval(
 			selectors.productWrapper,
-			(products, { sel, rawHref }) => {
+			(products, { sel, rawHref, imageAttributes }) => {
 				return products
 					.map((product) => {
 						const title_raw = product.querySelector(sel.title_raw)?.innerText?.trim();
@@ -68,19 +68,14 @@ export class PlaywrightScraping {
 						if (!title_raw || !productUrl) return null;
 
 						const imgElement = product.querySelector(sel.image_url);
-						const imageUrl =
-							imgElement?.getAttribute("src") ||
-							imgElement?.getAttribute("data-src") ||
-							imgElement?.getAttribute("data-lazy-src") ||
-							imgElement?.getAttribute("srcset") ||
-							"";
+						const imageValues = imageAttributes.map((attr) => imgElement?.getAttribute(attr));
 						const priceText = product.querySelector(sel.price)?.innerText?.trim();
 
-						return { title_raw, productUrl, imageUrl, priceText };
+						return { title_raw, productUrl, imageValues, priceText };
 					})
 					.filter((product) => product !== null);
 			},
-			{ sel: selectors, rawHref: this.rawHref }
+			{ sel: selectors, rawHref: this.rawHref, imageAttributes: IMAGE_ATTRIBUTES }
 		);
 
 		let products = [];
@@ -92,14 +87,16 @@ export class PlaywrightScraping {
 
 			// let hasImageBool = await convertImage(raw.imageUrl, this.store_base_url, listing_id);
 
+			const imageUrl = pickImageUrl(raw.imageValues);
+
 			products.push({
 				listing_id,
 				store_id: storeId,
 				source_page_url: categoryUrl,
 				product_url: raw.productUrl,
 				title_raw: raw.title_raw,
-				image_url: raw.imageUrl,
-				has_image: raw.imageUrl.trim() !== "",
+				image_url: imageUrl,
+				has_image: imageUrl !== "",
 				stock_status: true,
 				product_tags: [],
 				last_price: parsePrice(raw.priceText),

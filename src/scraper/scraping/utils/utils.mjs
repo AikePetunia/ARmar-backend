@@ -14,6 +14,21 @@ export function joinUrl(base, path = "") {
 	return url.href;
 }
 
+// Atributos donde puede estar la foto, en orden: primero los de carga diferida, "src" al final.
+export const IMAGE_ATTRIBUTES = ["data-src", "data-lazy-src", "data-srcset", "srcset", "src"];
+const PLACEHOLDER = /^data:|empty-placeholder|img-no-disponible|no-photo/i;
+
+// values: los valores de IMAGE_ATTRIBUTES de una <img>, en el mismo orden. Devuelve "" si no hay foto real.
+export function pickImageUrl(values) {
+	for (const [i, value] of values.entries()) {
+		let url = value?.trim();
+		// srcset es "url 300w, url 600w": la última suele ser la más grande
+		if (url && IMAGE_ATTRIBUTES[i].endsWith("srcset")) url = url.split(/,\s+/).pop().split(/\s+/)[0];
+		if (url && !PLACEHOLDER.test(url)) return url;
+	}
+	return "";
+}
+
 export function parsePrice(priceStr) {
 	if (!priceStr) return null;
 	const raw = priceStr;

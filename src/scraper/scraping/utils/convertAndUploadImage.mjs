@@ -5,8 +5,8 @@ import dotenv from "dotenv";
 dotenv.config();
 
 /**
- * Consulta la DB si tiene imagen el producto
- * Si tiene imagen, extrae el URL, storebaseurl, y el listing id
+ * Consulta la DB si el producto tiene una imagen
+ * Si tiene imagen, extrae el URL de la imagen, storebaseurl, y el listing id
  * lo pasa por sharp para pasarlo a 512x512 .avif
  * lo sube a cloudflare
  */
@@ -28,7 +28,7 @@ const BUCKET_PREFIX = "products";
 
 async function getImagesFromDB() {
 	let count = 0;
-	while (count <= 35000) {
+	while (true) { 
 		const { data: products, error } = await supabase
 			.from("products")
 			.select(
@@ -41,7 +41,9 @@ async function getImagesFromDB() {
 				)
 			`
 			)
-			.eq("has_image", true)
+			.eq("has_image", true) // la tienda tiene una URL de imagen
+			.not("image_in_r2", "is", true) // y todavía no está subida
+			.order("listing_id") // sin no hay orden, paginar puede repetir o saltear filas
 			.range(count, count + PAGE_SIZE - 1);
 
 		if (error) {
@@ -61,25 +63,21 @@ async function getImagesFromDB() {
 				listing_id: product.listing_id,
 			});
 		});
-		if (products.length < PAGE_SIZE) break;
 
+		if (products.length < PAGE_SIZE) break;
 		count += PAGE_SIZE;
 	}
 }
 
 /*
-si existe el has image queda true, o sea:
-has_image: true
-image_url: <url>
-
-FINALMENTE:
-has_image: <tiene url y está subida a Cloudflare> 
+has_image:   la tienda tiene una URL de imagen (lo escribe el scraper, acá no se toca)
+image_in_r2: la imagen ya está subida a Cloudflare (solo lo escribe este archivo)
 */
 
-async function updateProductImageStatus(listing_id, is_success) {
+async function markImageInR2(listing_id) {
 	const { error } = await supabase
 		.from("products")
-		.update({ has_image: is_success })
+		.update({ image_in_r2: true })
 		.eq("listing_id", listing_id);
 
 	if (error) {
@@ -95,18 +93,29 @@ export async function convertImage() {
 
 	for (let { store_base_url, image_url, listing_id } of imagesToUpload) {
 		let fileName = `${listing_id}.avif`;
-		let imageExistsInCloudflare = await doesImageExist(listing_id);
+		let imageExistsInCloudflare;
+
+		try {
+			imageExistsInCloudflare = await doesImageExist(listing_id);
+		} catch (e) {
+			console.log("error en r2", e);
+			continue;
+		}
+		 
 
 		if (imageExistsInCloudflare) {
 			console.log(`imagen ${listing_id} ya existe en r2`);
+			await markImageInR2(listing_id);
 			continue;
 		}
 
-		if (!image_url.includes("https")) {
-			image_url = store_base_url + "/" + image_url;
-		}
+		// placeholder de carga diferida: no es la foto del producto
+		if (!image_url || image_url.startsWith("data:")) continue;
 
 		try {
+			// resuelve relativas ("/img/a.jpg"), "//cdn..." y absolutas
+			image_url = new URL(image_url, store_base_url).href;
+
 			const response = await fetch(image_url);
 			if (!response.ok) {
 				throw new Error(`error al descargar imagen${response.status}`);
@@ -125,13 +134,9 @@ export async function convertImage() {
 
 			const upload_success = await uploadImage(image, fileName);
 
-			if (upload_success) {
-				await updateProductImageStatus(listing_id, true);
-			} else {
-				await updateProductImageStatus(listing_id, false);
-			}
+			if (upload_success) await markImageInR2(listing_id);
 		} catch (error) {
-			await updateProductImageStatus(listing_id, false);
+			// no se marca nada: se reintenta en la próxima corrida
 			console.error(`fallo al procesar el listing_id ${listing_id}:`, error.message);
 		}
 	}
@@ -161,7 +166,7 @@ async function uploadImage(image, fileName) {
 }
 
 async function doesImageExist(listing_id) {
-	const fullKey = `${BUCKET_PREFIX}/${listing_id}`;
+	const fullKey = `${BUCKET_PREFIX}/${listing_id}.avif`; // en r2 para buscar algo, tenes que dar nombres exactos. no tiene contains
 	try {
 		const command = new HeadObjectCommand({
 			Bucket: BUCKET_NAME,

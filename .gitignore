@@ -10,7 +10,6 @@ node_modules
 dist-ssr
 *.local
 src/assets 
-meilisearch
 data.ms
 
 # Editor directories and files
@@ -26,6 +25,7 @@ data.ms
 *.sw?
 .agents
 .env
+
 # Configs
 src/scraper/config
 src/scraper/config/storesConfig.mjs
@@ -42,3 +42,6 @@ src/scraper/scraperCron.mjs
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+# queda sacarlo del proyecto completamente a
+__pycache__ 

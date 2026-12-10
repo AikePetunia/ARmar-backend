@@ -94,6 +94,7 @@ export const createStoreRouter = ({ supabase }) => {
                     listing_id,
 					store_id,
 					has_image,
+					image_in_r2,
                     product_url,
                     title_raw,
                     last_price
@@ -113,7 +114,7 @@ export const createStoreRouter = ({ supabase }) => {
 				store_image_url: getStoreImage(data.store_id),
 				products: (data.products || []).map((product) => ({
 					...product,
-					image_url: product.has_image ? getProductImage(product.listing_id) : null,
+					image_url: product.image_in_r2 ? getProductImage(product.listing_id) : null,
 				})),
 			};
 			res.json(enrichedData);

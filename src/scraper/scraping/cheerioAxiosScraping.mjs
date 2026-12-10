@@ -7,7 +7,7 @@
 import * as cheerio from "cheerio";
 import axios from "axios";
 import pLimit from "p-limit";
-import { parsePrice, hashCode, joinUrl } from "./utils/utils.mjs";
+import { parsePrice, hashCode, joinUrl, pickImageUrl, IMAGE_ATTRIBUTES } from "./utils/utils.mjs";
 // import { convertImage } from "./utils/convertAndUploadImage.mjs";
 export const PAGES_PER_STORE = 2;
 export const PAGE_DELAY_MS = 500;
@@ -78,13 +78,7 @@ export async function cheerioAxiosScraping(
 			if (!titleRaw || !productUrl) continue;
 
 			const imgElement = $(element).find(config.selectors.image_url);
-			// Sin imagen => "" (antes imageUrl.trim() rompía y se perdía TODA la página).
-			const imageUrl =
-				imgElement.attr("src") ||
-				imgElement.attr("data-src") ||
-				imgElement.attr("data-lazy-src") ||
-				imgElement.attr("srcset") ||
-				"";
+			const imageUrl = pickImageUrl(IMAGE_ATTRIBUTES.map((attr) => imgElement.attr(attr)));
 
 			const priceText = $(element).find(config.selectors.price).text().trim();
 

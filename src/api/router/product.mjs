@@ -21,6 +21,7 @@ const PRODUCT_SELECT = `
 	title_raw,
 	last_price,
 	has_image,
+	image_in_r2,
 	image_url,
 	stores!fk_store!inner (
 		store_name,
@@ -115,7 +116,7 @@ export const createProductRouter = ({ supabase }) => {
 				store_name: stores?.store_name ?? null,
 				store_url: stores?.store_url ?? null,
 				trust_factor: stores?.trust_factor ?? null,
-				image_url: product.has_image ? getProductImage(product.listing_id) : null,
+				image_url: product.image_in_r2 ? getProductImage(product.listing_id) : null,
 				store_image_url: getStoreImage(product.store_id),
 			}));
 

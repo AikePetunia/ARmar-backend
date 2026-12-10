@@ -169,6 +169,7 @@ function buildSummary(stats, disabledCount, ms, deleted) {
 		products: sum("products"),
 		saved: sum("saved"),
 		deleted,
+		badStores: stats.filter((s) => s.status !== "ok").map((s) => `${s.store} (${s.status})`),
 		seconds: ms / 1000,
 	};
 }

@@ -1,5 +1,16 @@
 import { scrapeStores } from "./scraping/scrapeStores.mjs";
+import { sendDiscordNotification } from "./discordNotifier.mjs";
 
-const summary = await scrapeStores();
-// exit code 1 => el job de GitHub queda en rojo
-if (summary.saved === 0 || summary.storesError > 0) process.exitCode = 1;
+try {
+	const summary = await scrapeStores();
+	const failed = summary.saved === 0 || summary.storesError > 0;
+	await sendDiscordNotification({ taskName: "scrapeStores", status: failed ? "failed" : "success", stats: summary });
+	// exit code 1 => el job de GitHub queda en rojo
+	if (failed) process.exitCode = 1;
+} catch (e) {
+	console.error(e);
+	await sendDiscordNotification({ taskName: "scrapeStores", status: "failed", error: e.message });
+	process.exitCode = 1;
+}
+
+// recordartorio: correr tambien convertAndUploadImage.mjs .

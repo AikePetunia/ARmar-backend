@@ -1,105 +1,84 @@
 import dotenv from "dotenv";
 dotenv.config();
 
-// obsolete.
+const COLORS = { success: 3066993, failed: 15158332 };
 
-let SELECTED_NOTIFICATOR;
+// En GitHub Actions estas variables existen solas: sirven para linkear el run desde Discord
+function githubRunUrl() {
+	const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID } = process.env;
+	if (!GITHUB_RUN_ID) return null;
+	return `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`;
+}
 
-export async function sendDiscordNotification({ type, taskName, status, stats = {} }) {
-	switch (type) {
-		case "SUCCESFUL_TASK":
-			console.log("SUCCESFUL_TASK received, ");
-			SELECTED_NOTIFICATOR = process.env.DISCORD_WEBHOOK_SUCCESFUL_TASK;
-			break;
-
-		case "ERROR_TASK":
-			SELECTED_NOTIFICATOR = process.env.DISCORD_WEBHOOK_ERROR_TASK;
-			break;
+// stats es el resumen que devuelve scrapeStores()
+function scrapeFields(s) {
+	const fields = [
+		{ name: "Productos", value: `${s.products} scrapeados\n${s.saved} guardados\n${s.deleted ?? "-"} purgados`, inline: true },
+		{
+			name: "Tiendas",
+			value: `${s.storesOk} ok\n${s.storesNoProducts} sin productos\n${s.storesError} con error\n${s.disabled} deshabilitadas`,
+			inline: true,
+		},
+		{
+			name: "Páginas",
+			value: `${s.pages} en total\n${s.pagesFailed} fallidas\n${(s.seconds / 60).toFixed(1)} min`,
+			inline: true,
+		},
+	];
+	if (s.badStores?.length) {
+		fields.push({ name: "Para revisar", value: s.badStores.join(", ").slice(0, 1024) });
 	}
-	if (!type) {
-		console.warn("Discord notifier called without a type!");
+	return fields;
+}
+
+/**
+ * @param {object} options
+ * @param {string} options.taskName
+ * @param {"success" | "failed"} options.status
+ * @param {object} [options.stats] resumen de scrapeStores(), o cualquier objeto { clave: valor }
+ * @param {string} [options.error] mensaje de error
+ */
+export async function sendDiscordNotification({ taskName, status, stats, error }) {
+	const webhook =
+		status === "success"
+			? process.env.DISCORD_WEBHOOK_SUCCESFUL_TASK
+			: process.env.DISCORD_WEBHOOK_ERROR_TASK;
+	if (!webhook) {
+		console.warn(`Discord: no hay webhook configurado para "${status}", no se notifica`);
 		return;
 	}
 
-	switch (status) {
-		case "success":
-			console.log("this task succeeded");
-			break;
-		case "failed":
-			console.log("this task failed");
-			break;
-	}
+	let fields = [];
+	if (stats && taskName === "scrapeStores") fields = scrapeFields(stats);
+	else if (stats) fields = Object.entries(stats).map(([name, value]) => ({ name, value: String(value), inline: true }));
+	if (error) fields.push({ name: "Error", value: String(error).slice(0, 1024) });
 
-	let statsText = "";
-
-	if (status === "success") {
-		switch (taskName) {
-			case "getStorePaths":
-				statsText =
-					"```\n" + `Success in: ${stats.sucessStores}\n` + `Failed  : ${stats.failed}\n` + "```";
-			case "storesDump":
-				statsText = "```\n" + `Stores : ${stats.storesInfo}\n` + "```";
-				break;
-
-			case "scrapeStores":
-				statsText =
-					"```\n" +
-					`Products scraped : ${stats.allProducts}\n` +
-					`With products    : ${stats.storesWithProducts}\n` +
-					`Without products : ${stats.storeWithoutProducts}\n` +
-					"```";
-				break;
-
-			default:
-				statsText = "-";
-				break;
-		}
-	} else {
-		statsText = "Task Failed.";
-	}
-
-	const embedColor = status === "success" ? 3066993 : 15158332;
-
+	const runUrl = githubRunUrl();
 	const payload = {
 		username: "[ARmar] Tasks notifier",
 		avatar_url: "https://armarfrontend.vercel.app/assets/eye-D1xYL9FF.gif",
 		embeds: [
 			{
-				title: `Cron Job Finished: ${status.toUpperCase()}`,
-				color: embedColor,
-				fields: [
-					{
-						name: "Executed Task",
-						value: `\`${taskName}\``,
-						inline: false,
-					},
-					{
-						name: "Execution Statistics",
-						value: statsText,
-						inline: false,
-					},
-				],
+				title: `${status === "success" ? "✅" : "❌"} ${taskName}`,
+				...(runUrl && { url: runUrl }),
+				color: COLORS[status],
+				fields,
 				timestamp: new Date().toISOString(),
-				footer: {
-					text: "ARmar Task Manager",
-				},
+				footer: { text: runUrl ? "GitHub Actions" : "Local" },
 			},
 		],
 	};
 
+	// que falle Discord nunca tiene que romper la tarea
 	try {
-		const response = await fetch(SELECTED_NOTIFICATOR, {
+		const response = await fetch(webhook, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(payload),
+			signal: AbortSignal.timeout(10000),
 		});
-
-		if (response.ok) {
-			console.log("Message sent successfully!");
-		} else {
-			console.error("Failed to send:", response.statusText);
-		}
-	} catch (error) {
-		console.error("Error sending webhook:", error);
+		if (!response.ok) console.error("Discord: no se pudo enviar:", response.status, response.statusText);
+	} catch (e) {
+		console.error("Discord: no se pudo enviar:", e.message);
 	}
 }
