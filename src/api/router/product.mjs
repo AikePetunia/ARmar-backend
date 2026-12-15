@@ -6,6 +6,10 @@ import {
 	sanitizeStoreId,
 	sanitizeInteger,
 	sanitizeSort,
+	sanitizeStoreRoles,
+	sanitizeTags,
+	groupTags,
+	splitCapacities,
 } from "../utils/safeQuery.mjs";
 
 const MAX_PRICE = 10000000; // el producto más caro que vi es de 10m
@@ -19,6 +23,7 @@ const PRODUCT_SELECT = `
 	store_id,
 	product_url,
 	title_raw,
+	product_tags,
 	last_price,
 	has_image,
 	image_in_r2,
@@ -32,6 +37,16 @@ const PRODUCT_SELECT = `
 
 export const createProductRouter = ({ supabase }) => {
 	const productController = Router();
+
+	// sin facetas la busqueda sigue andando (ej: todavia no se creo la funcion en la DB)
+	const getFacets = async (params) => {
+		const { data, error } = await supabase.rpc("product_facets", params);
+		if (error) {
+			console.log("facets:", error.message);
+			return null;
+		}
+		return data;
+	};
 
 	productController.get("/", async (req, res) => {
 		const startedAt = Date.now();
@@ -50,6 +65,9 @@ export const createProductRouter = ({ supabase }) => {
 			/*
 			! filtros por:
 			* store_id 			 		     /products?q={search}&store_id=armytech
+			* store_role (cualquiera)	     /products?role=componentes,consolas
+			* tags (clave:valor)             /products?tag=tipo:ram,gen:ddr5
+			*   mismo grupo = cualquiera, grupos distintos = todos. La respuesta trae facets
 			* trust_factor  	 			 /products?q={search}&sort=trust_factor:desc
 		    * relevance  					 /products?q={search}
 			* el precio: [
@@ -63,7 +81,8 @@ export const createProductRouter = ({ supabase }) => {
 			*/
 
 			const userQ = sanitizeSearchQuery(req.query.q);
-			const searchTokens = toSearchTokens(userQ);
+			const { text, capacities } = splitCapacities(userQ);
+			const searchTokens = toSearchTokens(text);
 
 			const storeId = sanitizeStoreId(req.query.store_id);
 			if (storeId === false) {
@@ -73,6 +92,8 @@ export const createProductRouter = ({ supabase }) => {
 			const priceMin = sanitizeInteger(req.query.minPrice, { min: 0, max: MAX_PRICE });
 			const priceMax = sanitizeInteger(req.query.maxPrice, { min: 0, max: MAX_PRICE });
 			const sort = sanitizeSort(req.query.sort);
+			const roles = sanitizeStoreRoles(req.query.role);
+			const tags = sanitizeTags(req.query.tag);
 
 			const dateLimit = new Date();
 			dateLimit.setDate(dateLimit.getDate() - STOCK_DAYS);
@@ -90,8 +111,23 @@ export const createProductRouter = ({ supabase }) => {
 				query = query.ilike("title_raw", `%${token}%`);
 			}
 
+			// capacidades: el tag, o el titulo escrito "16gb" o "16 gb"
+			for (const capacity of capacities) {
+				const spaced = capacity.replace(/(gb|tb)$/, " $1");
+				query = query.or(
+					`product_tags.cs.{"capacidad:${capacity}"},title_raw.ilike.*${capacity}*,title_raw.ilike."*${spaced}*"`
+				);
+			}
+
 			if (storeId) {
 				query = query.eq("store_id", storeId);
+			}
+			// la tienda tiene que tener al menos uno de los roles pedidos
+			if (roles.length > 0) {
+				query = query.overlaps("stores.store_role", roles);
+			}
+			for (const group of groupTags(tags)) {
+				query = query.overlaps("product_tags", group);
 			}
 			if (priceMin !== null) {
 				query = query.gte("last_price", priceMin);
@@ -107,7 +143,20 @@ export const createProductRouter = ({ supabase }) => {
 			}
 			query = query.order("listing_id", { ascending: true });
 
-			const { data, count, error } = await query.range(currentOffset, currentOffset + limit - 1);
+			const [{ data, count, error }, facets] = await Promise.all([
+				query.range(currentOffset, currentOffset + limit - 1),
+				getFacets({
+					p_tokens: searchTokens,
+					p_capacities: capacities,
+					p_tags: tags,
+					p_roles: roles,
+					p_store_id: storeId,
+					p_min_price: priceMin,
+					p_max_price: priceMax,
+					p_max_missing: MAX_MISSING,
+					p_since: dateLimitIso,
+				}),
+			]);
 			if (error) throw error;
 
 			// al tener que esperar, promises, de awaits de tener imagenes en cloudflare, el obtener informacion de los productos hace que se tarde una locuta
@@ -122,6 +171,7 @@ export const createProductRouter = ({ supabase }) => {
 
 			res.json({
 				hits: enrichedHits,
+				facets,
 				query: userQ,
 				processingTimeMs: Date.now() - startedAt,
 				limit,

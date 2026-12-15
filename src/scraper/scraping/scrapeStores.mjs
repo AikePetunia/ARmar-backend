@@ -5,6 +5,7 @@ import { fetchScraping } from "./fetchScraping.mjs";
 import { PlaywrightScraping } from "./playwrightScraping.mjs";
 import { storesInformation } from "../config/storesInformation.mjs";
 import { saveProducts, incrementMissing, purgeProducts } from "../db/products.mjs";
+import { tagProduct } from "../tagging/tagProducts.mjs";
 
 // ============
 //   Ajustes
@@ -117,6 +118,7 @@ async function scrapeOneStore(storeName, config, seen, playwrightLimit) {
 		}
 
 		products = [...new Map(products.map((p) => [p.listing_id, p])).values()];
+		for (const p of products) p.product_tags = tagProduct(p.title_raw, p.source_page_url);
 		stat.products = products.length;
 
 		if (products.length === 0) {
