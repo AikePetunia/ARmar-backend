@@ -1,7 +1,17 @@
 import dotenv from "dotenv";
+import type { ScrapeSummary } from "./scraping/scrapeStores.ts";
 dotenv.config();
 
 const COLORS = { success: 3066993, failed: 15158332 };
+
+type DiscordField = { name: string; value: string; inline?: boolean };
+
+type TaskNotification = {
+	taskName: string;
+	status: keyof typeof COLORS;
+	stats?: ScrapeSummary | Record<string, unknown>; // resumen de scrapeStores(), o cualquier objeto { clave: valor }
+	error?: string; // mensaje de error
+};
 
 // En GitHub Actions estas variables existen solas: sirven para linkear el run desde Discord
 function githubRunUrl() {
@@ -11,8 +21,8 @@ function githubRunUrl() {
 }
 
 // stats es el resumen que devuelve scrapeStores()
-function scrapeFields(s) {
-	const fields = [
+function scrapeFields(s: ScrapeSummary) {
+	const fields: DiscordField[] = [
 		{ name: "Productos", value: `${s.products} scrapeados\n${s.saved} guardados\n${s.deleted ?? "-"} purgados`, inline: true },
 		{
 			name: "Tiendas",
@@ -31,14 +41,7 @@ function scrapeFields(s) {
 	return fields;
 }
 
-/**
- * @param {object} options
- * @param {string} options.taskName
- * @param {"success" | "failed"} options.status
- * @param {object} [options.stats] resumen de scrapeStores(), o cualquier objeto { clave: valor }
- * @param {string} [options.error] mensaje de error
- */
-export async function sendDiscordNotification({ taskName, status, stats, error }) {
+export async function sendDiscordNotification({ taskName, status, stats, error }: TaskNotification) {
 	const webhook =
 		status === "success"
 			? process.env.DISCORD_WEBHOOK_SUCCESFUL_TASK
@@ -48,8 +51,8 @@ export async function sendDiscordNotification({ taskName, status, stats, error }
 		return;
 	}
 
-	let fields = [];
-	if (stats && taskName === "scrapeStores") fields = scrapeFields(stats);
+	let fields: DiscordField[] = [];
+	if (stats && taskName === "scrapeStores") fields = scrapeFields(stats as ScrapeSummary);
 	else if (stats) fields = Object.entries(stats).map(([name, value]) => ({ name, value: String(value), inline: true }));
 	if (error) fields.push({ name: "Error", value: String(error).slice(0, 1024) });
 
@@ -79,6 +82,6 @@ export async function sendDiscordNotification({ taskName, status, stats, error }
 		});
 		if (!response.ok) console.error("Discord: no se pudo enviar:", response.status, response.statusText);
 	} catch (e) {
-		console.error("Discord: no se pudo enviar:", e.message);
+		console.error("Discord: no se pudo enviar:", (e as Error).message);
 	}
 }

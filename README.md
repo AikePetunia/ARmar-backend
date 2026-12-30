@@ -10,13 +10,12 @@ ARmar es un proyecto open-source diseñado para trackear, comparar y encontrar l
 
 El proyecto tiene mucho futuro y features pensadas como:
 
-- [ ] Caché (xd)
-- [ ] Refinar motor de busqueda, (más filtros, diferenciación entre tipos de vendedores, productos outlet, etc.)
-- [ ] Comparar productos seleccionados
-- [ ] Detalle de producto, con precio historico, comparacion de tiendas, etc.
-- [ ] Registro de usuario
+- [ ] Refinar motor de busqueda, (más filtros, diferenciación entre tipos de vendedores, productos outlet, tmb cache/cdn, etc.)
+- [ ] Comparar productos seleccionados, con detalle de producto, con precio historico, comparacion de tiendas, etc.
+- [ ] Registro de usuario, que en consecuencia traeria
 - [ ] Poner en favoritos productos
 - [ ] Reputación real de tiendas manejadas por usuarios 
+- [ ] Rework y participacion real de un consumidor en una tienda
 - [ ] Visualización 3D de productos
 
 ## Criterios y Filosofía Core
@@ -38,7 +37,7 @@ El objetivo de ARmar es puramente comunitario. Si querés apoyar los costos de m
 Cuando estén costos de mantenimiento se harán transparentes para evitar quejas
 
 ---
-✨ **Creado con amor por [https://aike.tech/](Aike)**
+✨ **Creado con amor por [https://aike-is-a.dev.ar/](Aike)**
 
 
 Revisar el archivo `LICENSE` para más detalles.

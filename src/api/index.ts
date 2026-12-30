@@ -1,19 +1,23 @@
 import express from "express";
 import { createServer } from "node:http";
-import { corsMiddleware } from "./middlewares/cors.mjs";
+import { corsMiddleware } from "./middlewares/cors.ts";
 import { createClient } from "@supabase/supabase-js";
-import { createStoreRouter } from "./router/store.mjs";
-import { createProductRouter } from "./router/product.mjs";
+import { createStoreRouter } from "./router/store.ts";
+import { createProductRouter } from "./router/product.ts";
 import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
-import { limiter } from "./middlewares/rate-limit.mjs";
+import { limiter } from "./middlewares/rate-limit.ts";
+import type { Database } from "../types/database.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.join(__dirname, "../../.env") });
-const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS;
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY);
+const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS ?? "";
+const supabase = createClient<Database>(
+	process.env.SUPABASE_URL!,
+	process.env.SUPABASE_SECRET_KEY!
+);
 // Front-end -> Express -> Supabase.
 
 const app = express();

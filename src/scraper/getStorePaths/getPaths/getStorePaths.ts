@@ -15,7 +15,7 @@ import fs from "fs/promises";
 
 const stats = {
 	failedPages: 0,
-	failedPagesNames: new Set(),
+	failedPagesNames: new Set<string>(),
 	processedPages: 0,
 };
 /*
@@ -94,12 +94,15 @@ const stores = [
 	"https://www.shopgamer.com.ar/",
 ];
 
+// paths por tienda
+type StorePaths = Record<string, string[]>;
+
 const RESULTS_DIRECTORY = "./src/scraper/getStorePaths/resultPaths/";
 
 export async function getStorePaths() {
 	try {
-		const allResults = {};
-		const errors = [];
+		const allResults: StorePaths = {};
+		const errors: { page: string; error: string }[] = [];
 
 		for (const page of stores) {
 			try {
@@ -114,15 +117,16 @@ export async function getStorePaths() {
 					console.warn(`Warning: No valid paths found for ${page}`);
 				}
 			} catch (error) {
-				errors.push({ page, error: error.message });
+				const { message } = error as Error;
+				errors.push({ page, error: message });
 				stats.failedPages++;
 				stats.failedPagesNames.add(page);
-				console.error(`Failed to process ${page}:`, error.message);
+				console.error(`Failed to process ${page}:`, message);
 			}
 		}
 
 		setStoresWithPaths(allResults);
-		setStoresWithoutPaths(allResults);
+		setStoresWithoutPaths();
 
 		console.log("Summary Extracting paths:");
 		console.log(`Total pages processed: ${stats.processedPages}`);
@@ -140,7 +144,7 @@ export async function getStorePaths() {
 	console.log("Finished paths from stores");
 }
 
-async function setStoresWithPaths(allResults) {
+async function setStoresWithPaths(allResults: StorePaths) {
 	if (Object.keys(allResults).length > 0) {
 		// await fs.mkdir(RESULTS_DIRECTORY, { recursive: true });
 		// setPathsDataset(allResults); // dataset alredy classified.
@@ -148,8 +152,8 @@ async function setStoresWithPaths(allResults) {
 	}
 }
 
-async function setPathsDataset(allResults) {
-	const allPaths = [];
+async function setPathsDataset(allResults: StorePaths) {
+	const allPaths: string[] = [];
 	for (const [page, paths] of Object.entries(allResults)) {
 		allPaths.push(...paths);
 	}
@@ -157,7 +161,7 @@ async function setPathsDataset(allResults) {
 	await fs.writeFile(RESULTS_DIRECTORY + "pathsDataset.csv", csvContent);
 }
 
-async function setPathsToClassify(allResults) {
+async function setPathsToClassify(allResults: StorePaths) {
 	await fs.writeFile(
 		RESULTS_DIRECTORY + "storePathsToClassify.json",
 		JSON.stringify(allResults, null, 2)
@@ -173,9 +177,9 @@ async function setStoresWithoutPaths() {
 	}
 }
 
-export async function extractPathsOnPage(page) {
+export async function extractPathsOnPage(page: string): Promise<StorePaths> {
 	return new Promise((resolve, reject) => {
-		const paths = new Set();
+		const paths = new Set<string>();
 		let outputBuffer = "";
 
 		const timeout = setTimeout(() => {
@@ -264,7 +268,7 @@ export async function extractPathsOnPage(page) {
 	});
 }
 
-function sanitizePath(rawPath) {
+function sanitizePath(rawPath: string) {
 	return rawPath
 		.toString()
 		.replace(/\u001b\[\d+m/g, "") //  ANSI color codes

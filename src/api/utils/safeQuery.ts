@@ -5,7 +5,7 @@ const MAX_SEARCH_TOKENS = 8;
 const STORE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 // saca los caracteres que rompen PostgREST y los comodines de LIKE
-export function sanitizeSearchQuery(rawQuery) {
+export function sanitizeSearchQuery(rawQuery: unknown) {
 	if (typeof rawQuery !== "string") return "";
 
 	return rawQuery
@@ -16,22 +16,25 @@ export function sanitizeSearchQuery(rawQuery) {
 }
 
 // "rtx 4060" -> ["rtx", "4060"], para pedir que el titulo contenga todas las palabras
-export function toSearchTokens(sanitizedQuery) {
+export function toSearchTokens(sanitizedQuery: string): string[] {
 	if (!sanitizedQuery) return [];
 
 	return sanitizedQuery.split(" ").filter(Boolean).slice(0, MAX_SEARCH_TOKENS);
 }
 
 // null = no vino el param, false = vino pero es invalido
-export function sanitizeStoreId(rawStoreId) {
+export function sanitizeStoreId(rawStoreId: unknown): string | false | null {
 	if (typeof rawStoreId !== "string" || rawStoreId.trim() === "") return null;
 
 	const storeId = rawStoreId.trim();
 	return STORE_ID_PATTERN.test(storeId) ? storeId : false;
 }
 
-export function sanitizeInteger(rawValue, { min, max, fallback = null }) {
-	const value = Number.parseInt(rawValue, 10);
+export function sanitizeInteger<T extends number | null = null>(
+	rawValue: unknown,
+	{ min, max, fallback = null as T }: { min: number; max: number; fallback?: T }
+): number | T {
+	const value = Number.parseInt(String(rawValue), 10);
 	if (Number.isNaN(value)) return fallback;
 
 	return Math.min(Math.max(value, min), max);
@@ -41,14 +44,14 @@ export function sanitizeInteger(rawValue, { min, max, fallback = null }) {
 	Sort estilo Meilisearch: "campo:asc" / "campo:desc".
 	Solo se aceptan los campos de la whitelist, el resto se ignora
 */
-const SORTABLE_FIELDS = {
+const SORTABLE_FIELDS: Record<string, string> = {
 	last_price: "last_price",
 	trust_factor: "stores(trust_factor)",
 	missing: "missing",
 	last_scraped_at: "last_scraped_at",
 };
 
-export function sanitizeSort(rawSort) {
+export function sanitizeSort(rawSort: unknown) {
 	if (typeof rawSort !== "string") return null;
 
 	const [field, direction = "asc"] = rawSort.split(":");
@@ -61,6 +64,9 @@ export function sanitizeSort(rawSort) {
 	return { column, ascending: normalizedDirection === "asc" };
 }
 
+// "hogar" todavia no es un store_role en la DB: esta en stores.tags
+export const HOGAR = "hogar";
+
 // "componentes,geek" -> ["componentes", "geek"], ignora lo que no sea un store_role
 const STORE_ROLES = [
 	"componentes",
@@ -70,9 +76,10 @@ const STORE_ROLES = [
 	"accesorios",
 	"consolas",
 	"oficina",
+	HOGAR,
 ];
 
-export function sanitizeStoreRoles(rawRoles) {
+export function sanitizeStoreRoles(rawRoles: unknown): string[] {
 	if (typeof rawRoles !== "string") return [];
 
 	const roles = rawRoles.split(",").map((role) => role.trim().toLowerCase());
@@ -80,7 +87,7 @@ export function sanitizeStoreRoles(rawRoles) {
 }
 
 // la provincia sale de stores.tags, donde algunas tiendas solo tienen la ciudad
-const EXTRA_PROVINCE_TAGS = {
+const EXTRA_PROVINCE_TAGS: Record<string, string[]> = {
 	"buenos aires": ["mar del plata"],
 	caba: ["CABA"],
 	"rio negro": ["bariloche"],
@@ -88,7 +95,7 @@ const EXTRA_PROVINCE_TAGS = {
 };
 
 // "Córdoba" -> ["cordoba"], [] si no vino
-export function toProvinceTags(rawProvince) {
+export function toProvinceTags(rawProvince: unknown): string[] {
 	if (typeof rawProvince !== "string") return [];
 
 	const province = rawProvince
@@ -107,7 +114,7 @@ export function toProvinceTags(rawProvince) {
 }
 
 // "tipo:ram,gen:ddr4,gen:ddr5" ->["tipo:ram", ...], ignora lo que no sea clave:valor (ver scraper/tagging)
-export function sanitizeTags(rawTags) {
+export function sanitizeTags(rawTags: unknown): string[] {
 	if (typeof rawTags !== "string") return [];
 
 	return rawTags
@@ -118,8 +125,8 @@ export function sanitizeTags(rawTags) {
 }
 
 // agrupa por clave: dentro de un grupo vale cualquiera, entre grupos se cumplen todos
-export function groupTags(tags) {
-	const groups = {};
+export function groupTags(tags: string[]) {
+	const groups: Record<string, string[]> = {};
 	for (const tag of tags) (groups[tag.split(":")[0]] ??= []).push(tag);
 	return Object.values(groups);
 }
@@ -127,7 +134,7 @@ export function groupTags(tags) {
 // Distintas formas de pedir un mismo tipo de producto (ver scraper/tagging).
 // titles: como lo nombra el titulo de algo que no es de ese tipo ("Soporte para Placa de Video").
 // "*" es cualquier texto y "_" cualquier letra (con o sin tilde)
-const TYPE_SYNONYMS = {
+const TYPE_SYNONYMS: Record<string, { words: RegExp; titles: string[] }> = {
 	gpu: {
 		words:
 			/(?<!\btabletas? )\b((tarjetas?|placas?)( de)? (gr[aá]ficas?|video)|gr[aá]ficas?|gpus?)\b/i,
@@ -136,7 +143,7 @@ const TYPE_SYNONYMS = {
 };
 
 // "tarjeta grafica 4060" -> { text: "4060", type: "gpu" }
-export function splitType(sanitizedQuery) {
+export function splitType(sanitizedQuery: string) {
 	for (const [type, { words, titles }] of Object.entries(TYPE_SYNONYMS)) {
 		if (!words.test(sanitizedQuery)) continue;
 
@@ -148,10 +155,10 @@ export function splitType(sanitizedQuery) {
 }
 
 // "ssd 1 tb" -> { text: "ssd", capacities: ["1tb"] }, para que "16gb" encuentre "16 GB"
-export function splitCapacities(sanitizedQuery) {
-	const capacities = [];
+export function splitCapacities(sanitizedQuery: string) {
+	const capacities: string[] = [];
 	const text = sanitizedQuery
-		.replace(/\b(\d{1,4}) ?(gb|tb)\b/gi, (_, amount, unit) => {
+		.replace(/\b(\d{1,4}) ?(gb|tb)\b/gi, (_, amount: string, unit: string) => {
 			capacities.push(`${amount}${unit.toLowerCase()}`);
 			return " ";
 		})

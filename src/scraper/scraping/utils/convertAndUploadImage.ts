@@ -1,7 +1,13 @@
 import sharp from "sharp";
-import { S3Client, PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
+import {
+	S3Client,
+	PutObjectCommand,
+	HeadObjectCommand,
+	type S3ServiceException,
+} from "@aws-sdk/client-s3";
 import { createClient } from "@supabase/supabase-js";
 import dotenv from "dotenv";
+import type { Database } from "../../../types/database.ts";
 dotenv.config();
 
 /**
@@ -10,19 +16,27 @@ dotenv.config();
  * lo pasa por sharp para pasarlo a 512x512 .avif
  * lo sube a cloudflare
  */
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY);
+const supabase = createClient<Database>(
+	process.env.SUPABASE_URL!,
+	process.env.SUPABASE_SECRET_KEY!
+);
 const r2Client = new S3Client({
 	region: "auto",
 	endpoint: `https://${process.env.CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com`,
 	forcePathStyle: true,
 	credentials: {
-		accessKeyId: process.env.CLOUDFLARE_S3_ID,
-		secretAccessKey: process.env.CLOUDFLARE_S3_SECRET,
+		accessKeyId: process.env.CLOUDFLARE_S3_ID!,
+		secretAccessKey: process.env.CLOUDFLARE_S3_SECRET!,
 	},
 });
 
 const PAGE_SIZE = 1000;
-let imagesToUpload = [];
+let imagesToUpload: {
+	has_image: boolean;
+	store_base_url: string;
+	image_url: string | null;
+	listing_id: string;
+}[] = [];
 const BUCKET_NAME = "imgs";
 const BUCKET_PREFIX = "products";
 
@@ -74,7 +88,7 @@ has_image:   la tienda tiene una URL de imagen (lo escribe el scraper, acá no s
 image_in_r2: la imagen ya está subida a Cloudflare (solo lo escribe este archivo)
 */
 
-async function markImageInR2(listing_id) {
+async function markImageInR2(listing_id: string) {
 	const { error } = await supabase
 		.from("products")
 		.update({ image_in_r2: true })
@@ -137,14 +151,14 @@ export async function convertImage() {
 			if (upload_success) await markImageInR2(listing_id);
 		} catch (error) {
 			// no se marca nada: se reintenta en la próxima corrida
-			console.error(`fallo al procesar el listing_id ${listing_id}:`, error.message);
+			console.error(`fallo al procesar el listing_id ${listing_id}:`, (error as Error).message);
 		}
 	}
 }
 await convertImage();
 
 // recibe el buffer (o sea, imagen en la memoria ram) y la sube a r2.
-async function uploadImage(image, fileName) {
+async function uploadImage(image: Buffer, fileName: string) {
 	try {
 		const uploadParams = {
 			Bucket: BUCKET_NAME,
@@ -165,7 +179,7 @@ async function uploadImage(image, fileName) {
 	}
 }
 
-async function doesImageExist(listing_id) {
+async function doesImageExist(listing_id: string) {
 	const fullKey = `${BUCKET_PREFIX}/${listing_id}.avif`; // en r2 para buscar algo, tenes que dar nombres exactos. no tiene contains
 	try {
 		const command = new HeadObjectCommand({
@@ -176,7 +190,8 @@ async function doesImageExist(listing_id) {
 		await r2Client.send(command);
 		return true;
 	} catch (error) {
-		if (error.name === "NotFound" || error.$metadata?.httpStatusCode === 404) {
+		const { name, $metadata } = error as S3ServiceException;
+		if (name === "NotFound" || $metadata?.httpStatusCode === 404) {
 			return false;
 		}
 

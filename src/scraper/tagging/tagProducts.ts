@@ -34,7 +34,7 @@ const MIN_SCORE = 1;
  */
 
 // tipo: [palabras que lo identifican, tags relacionados]
-const TYPES = {
+const TYPES: Record<string, [RegExp, string[]]> = {
 	teclado: [/\b(teclados?|keyboard)\b/, ["perifericos"]],
 	mouse: [/\bmouse\b(?! ?pad)/, ["perifericos"]],
 	mousepad: [/\b(mouse ?pad|pad mouse|pad gamer|pad ?mouse)\b/, ["perifericos", "accesorios"]],
@@ -91,19 +91,20 @@ const TYPES = {
 };
 
 // estado: uno solo; si el titulo dice las dos cosas gana "usado"
-const CONDITIONS = {
+const CONDITIONS: Record<string, RegExp> = {
 	usado: /\b(usad[oa]s?|semi ?nuev[oa]s?)\b/,
 	outlet: /\b(outlet|open ?box|reacondicionad[oa]|refurbished)\b/,
 };
 
 // Extractores: reciben el titulo normalizado y devuelven "clave:valor" o null
-const extract = (key, regex, format = (m) => m[1]) => (title) => {
+type Extractor = (title: string) => string | null;
+const extract = (key: string, regex: RegExp, format = (m: RegExpExecArray) => m[1]): Extractor => (title) => {
 	const match = regex.exec(title);
 	return match ? `${key}:${format(match)}` : null;
 };
-const flag = (key, value, regex) => (title) => (regex.test(title) ? `${key}:${value}` : null);
+const flag = (key: string, value: string, regex: RegExp): Extractor => (title) => (regex.test(title) ? `${key}:${value}` : null);
 // la primera opcion que aparezca en el titulo
-const oneOf = (key, options) => (title) => {
+const oneOf = (key: string, options: Record<string, RegExp>): Extractor => (title) => {
 	const value = Object.keys(options).find((option) => options[option].test(title));
 	return value ? `${key}:${value}` : null;
 };
@@ -120,17 +121,17 @@ const hz = extract("hz", /\b(\d{2,3}) ?hz\b/);
 const panel = extract("panel", /\b(ips|va|tn|oled|qled)\b/);
 const mhz = extract("mhz", /\b(\d{4}) ?(?:mhz|mt\/s)|\bddr[345][ -](\d{4})\b/, (m) => m[1] ?? m[2]);
 // "1024gb" y "1000gb" son "1tb", asi no quedan dos opciones para lo mismo
-const capacidad = (gb) => {
+const capacidad = (gb: number) => {
 	const base = [1000, 1024].find((k) => gb >= k && gb % k === 0);
 	return base ? `${gb / base}tb` : `${gb}gb`;
 };
 // "2x8gb" es una memoria de 16gb
-const capacidadRam = extract("capacidad", /\b(?:(\d) ?x ?)?(\d{1,3}) ?gb\b/, (m) => `${(m[1] ?? 1) * m[2]}gb`);
+const capacidadRam = extract("capacidad", /\b(?:(\d) ?x ?)?(\d{1,3}) ?gb\b/, (m) => `${Number(m[1] ?? 1) * Number(m[2])}gb`);
 const capacidadDisco = extract("capacidad", /\b(\d+(?:[.,]\d)?) ?(tb|gb)\b(?!\/s)/, (m) => {
 	const amount = Number(m[1].replace(",", "."));
 	return m[2] === "gb" ? capacidad(amount) : `${amount}tb`;
 });
-const formato = (title) => (/\bso-?dimm\b|\b(notebook|laptop)\b/.test(title) ? "formato:sodimm" : "formato:dimm");
+const formato: Extractor = (title) => (/\bso-?dimm\b|\b(notebook|laptop)\b/.test(title) ? "formato:sodimm" : "formato:dimm");
 const inalambrico = flag("conexion", "inalambrico", /\b(inalambric[oa]s?|wireless|bluetooth|2\.4 ?g(hz)?)\b/);
 const bluetooth = flag("rasgo", "bluetooth", /\bbluetooth\b/);
 const para = [
@@ -144,7 +145,7 @@ const para = [
 const COMUNES = [flag("rasgo", "rgb", /\ba?rgb\b/), flag("rasgo", "gamer", /\b(gamer|gaming)\b/)];
 
 // que se busca en cada tipo. Para sumar un detalle: agregarlo a la lista del tipo
-const ATRIBUTOS = {
+const ATRIBUTOS: Record<string, Extractor[]> = {
 	ram: [gen, capacidadRam, mhz, formato],
 	almacenamiento: [
 		oneOf("clase", { microsd: /\bmicro ?sd|\bmsd\b/, pendrive: /\bpen ?drive\b/, ssd: /\bssd\b|disco solido|\bnvme\b/, hdd: /\bhdd\b|disco (rigido|duro)/ }),
@@ -185,15 +186,15 @@ const ATRIBUTOS = {
 };
 
 // que trae un combo o una PC armada: asi tipo:ram devuelve solo memorias sueltas
-const CONTENTS = {
+const CONTENTS: Record<string, RegExp> = {
 	mother: /\bmother(board)?\b|\b[abhxz]\d{3}m?\b/,
 	ram: /\bram\b|\bddr[345]\b|\bmemoria\b|\b(8|16|32|64) ?gb?\b/,
 	disco: /\b(ssd|nvme|hdd|disco)\b|\bm\.?2\b|\b(240|480|500|512|960) ?(gb)?\b|\b[12] ?tb\b/,
 	gpu: /\b(rtx|gtx)\b|\brx ?\d{4}|radeon rx|placa de video/,
 };
 
-function attributeTags(title, type) {
-	const tags = [...COMUNES, ...(ATRIBUTOS[type] ?? [])].map((read) => read(title)).filter(Boolean);
+function attributeTags(title: string, type: string) {
+	const tags = [...COMUNES, ...(ATRIBUTOS[type] ?? [])].map((read) => read(title)).filter((tag) => tag !== null);
 
 	if (type === "combo" || type === "pc_armada") {
 		// titleScore descarta lo que viene despues de "sin" ("PC sin ram")
@@ -204,7 +205,7 @@ function attributeTags(title, type) {
 	return tags;
 }
 
-const normalize = (text) =>
+const normalize = (text: string | null | undefined) =>
 	(text ?? "")
 		.toLowerCase()
 		.normalize("NFD")
@@ -212,9 +213,9 @@ const normalize = (text) =>
 		.replace(/\s+/g, " ") // algunas tiendas mandan saltos de linea en el titulo
 		.trim();
 
-function urlText(url) {
+function urlText(url: string | null | undefined) {
 	try {
-		const { pathname, search } = new URL(url);
+		const { pathname, search } = new URL(url ?? "");
 		return normalize(decodeURIComponent(pathname + search)).replace(/[-_/]+/g, " ");
 	} catch {
 		return "";
@@ -222,13 +223,13 @@ function urlText(url) {
 }
 
 // las URLs suelen estar en plural ("/cables/", "/monitores/"), se prueba tambien en singular
-function urlMatches(url, regex) {
+function urlMatches(url: string, regex: RegExp) {
 	return [url, url.replace(/s\b/g, ""), url.replace(/es\b/g, "")].some((text) => regex.test(text));
 }
 
 // varios componentes juntos ("Ryzen 5 5600G 16GB SSD 480", "Kit Mother + Procesador") son un combo, no una PC
-function isComponentCombo(title, rawTitle, type) {
-	const mentions = (name) => (titleScore(title, TYPES[name][0])?.score ?? 0) > 0;
+function isComponentCombo(title: string, rawTitle: string, type: string) {
+	const mentions = (name: string) => (titleScore(title, TYPES[name][0])?.score ?? 0) > 0;
 	if (!mentions("procesador")) return false;
 
 	if (["procesador", "ram", "almacenamiento"].includes(type) && /\b(ssd|nvme|hdd)\b|\b(8|16|32|64) ?gb\b/.test(title)) return true;
@@ -237,7 +238,7 @@ function isComponentCombo(title, rawTitle, type) {
 }
 
 // juegos y accesorios tambien nombran la plataforma ("Stray Juego Nintendo Switch", "Pro Controller Nintendo Switch 2")
-function consoleOrGame(title) {
+function consoleOrGame(title: string) {
 	if (/\bconsola\b/.test(title) && !/(\bpara|\bp\/) ?consola|^juego/.test(title)) return "consola";
 	if (/^juego\b|\bfisico\b/.test(title)) return "juego";
 	if (/\b(joysticks?|control|controller|controles|mandos?|joy-?cons?)\b/.test(title)) return "joystick";
@@ -248,7 +249,7 @@ function consoleOrGame(title) {
 	return /^((sony|microsoft|outlet|usad[oa]|nuev[oa]) )*(nintendo switch|playstation|xbox|ps[45])\b/.test(title) ? "consola" : "juego";
 }
 
-function titleScore(title, regex) {
+function titleScore(title: string, regex: RegExp) {
 	const match = regex.exec(title);
 	if (!match) return null;
 
@@ -258,13 +259,13 @@ function titleScore(title, regex) {
 	return { score: match.index === 0 ? TITLE_START : TITLE_ANY, index: match.index };
 }
 
-export function tagProduct(titleRaw, sourceUrl) {
+export function tagProduct(titleRaw: string | null | undefined, sourceUrl: string | null | undefined): string[] {
 	const title = normalize(titleRaw)
 		.replace(/cooler ?master/g, "coolermaster")
 		.replace(/^(combo|kit)( de)? /, ""); // "Combo Teclado y Mouse" empieza en "teclado"
 	const url = urlText(sourceUrl);
 
-	let best = null;
+	let best: { type: string; score: number; index: number } | null = null;
 	for (const [type, [regex]] of Object.entries(TYPES)) {
 		const inTitle = titleScore(title, regex);
 		const score = (inTitle?.score ?? 0) + (urlMatches(url, regex) ? URL_MATCH : 0);

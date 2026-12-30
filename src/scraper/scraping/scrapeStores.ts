@@ -1,23 +1,44 @@
-import pLimit from "p-limit";
+import pLimit, { type LimitFunction } from "p-limit";
 import fs from "fs/promises";
-import { scrapeCheerioStore, PAGES_PER_STORE, PAGE_DELAY_MS } from "./cheerioAxiosScraping.mjs";
-import { fetchScraping } from "./fetchScraping.mjs";
-import { PlaywrightScraping } from "./playwrightScraping.mjs";
-import { storesInformation } from "../config/storesInformation.mjs";
-import { saveProducts, incrementMissing, purgeProducts } from "../db/products.mjs";
-import { tagProduct } from "../tagging/tagProducts.mjs";
+import { scrapeCheerioStore, PAGES_PER_STORE, PAGE_DELAY_MS } from "./cheerioAxiosScraping.ts";
+import { fetchScraping } from "./fetchScraping.ts";
+import { PlaywrightScraping } from "./playwrightScraping.ts";
+import { storesInformation } from "../config/storesInformation.ts";
+import { saveProducts, incrementMissing, purgeProducts } from "../db/products.ts";
+import { tagProduct } from "../tagging/tagProducts.ts";
+import type { ScrapedProduct, StoreConfig } from "../../types/scraper.ts";
 
 // ============
 //   Ajustes
 // ============
 const STORE_CONCURRENCY = 8;
 const MAX_FAILED_RATIO_FOR_MISSING = 0.2; // si falló más de este % de páginas, no se aumenta missing: el problema es nuestro, no que el producto dejó de existir
-const STORE_TO_TEST = null; // ej: "logg" o ["logg", "katech"]. null = todas
+const STORE_TO_TEST: string | string[] | null = null; // ej: "logg" o ["logg", "katech"]. null = todas
 const SAVE_DATA_TO_LOCAL = false; // si es true, guarda datos también en ./data como archivo local. Siempre guardamos los datos en la db
-const secs = (ms) => (ms / 1000).toFixed(1);
+const secs = (ms: number) => (ms / 1000).toFixed(1);
+
+type StoreStat = {
+	store: string;
+	strategy: StoreConfig["strategy"];
+	pages: number;
+	pagesFailed: number;
+	failedStatuses: (number | string)[];
+	products: number;
+	saved: number;
+	seconds: number;
+	status: "ok" | "no-products" | "error";
+	error: string | null;
+	trackMissing: boolean;
+	runId: number;
+	products_list: ScrapedProduct[];
+};
+
+export type ScrapeSummary = ReturnType<typeof buildSummary>;
 
 // entra tienda por tienda, y dentro, categoria por categoria 
-export async function scrapeStores({ only = STORE_TO_TEST } = {}) {
+export async function scrapeStores({
+	only = STORE_TO_TEST,
+}: { only?: string | string[] | null } = {}) {
 	const startedAt = Date.now();
 	const onlyStores = only ? new Set([only].flat()) : null;
 
@@ -31,7 +52,7 @@ export async function scrapeStores({ only = STORE_TO_TEST } = {}) {
 			`${STORE_CONCURRENCY} stores in parallel, ${PAGES_PER_STORE} pages each, ${PAGE_DELAY_MS}ms delay`
 	);
 
-	const seen = new Set();
+	const seen = new Set<string>();
 	const storeLimit = pLimit(STORE_CONCURRENCY);
 	const playwrightLimit = pLimit(1); // Chromium es pesado
 	const stats = await Promise.all(
@@ -49,7 +70,7 @@ export async function scrapeStores({ only = STORE_TO_TEST } = {}) {
 	}
 
 	// Probando tiendas sueltas no se toca missing ni se borra nada
-	let deleted = null;
+	let deleted: number | null = null;
 	if (!onlyStores) {
 		// solo si la tienda respondió bien: ahí sí tiene sentido decir "este producto ya no apareció"
 		await incrementMissing(
@@ -63,7 +84,14 @@ export async function scrapeStores({ only = STORE_TO_TEST } = {}) {
 	return summary;
 }
 
-async function cheerioThenPlaywright(storeName, config, seen, runId, stat, playwrightLimit) {
+async function cheerioThenPlaywright(
+	storeName: string,
+	config: StoreConfig,
+	seen: Set<string>,
+	runId: number,
+	stat: StoreStat,
+	playwrightLimit: LimitFunction
+) {
 	stat.pages = config.pages.length;
 	const cheerio = await scrapeCheerioStore(config, seen, runId);
 	stat.pagesFailed = cheerio.pagesFailed;
@@ -79,10 +107,15 @@ async function cheerioThenPlaywright(storeName, config, seen, runId, stat, playw
 	return cheerio.products.concat(fallback.products);
 }
 
-async function scrapeOneStore(storeName, config, seen, playwrightLimit) {
+async function scrapeOneStore(
+	storeName: string,
+	config: StoreConfig,
+	seen: Set<string>,
+	playwrightLimit: LimitFunction
+) {
 	const started = Date.now();
 	const runId = Date.now();
-	const stat = {
+	const stat: StoreStat = {
 		store: storeName,
 		strategy: config.strategy,
 		pages: 0,
@@ -95,9 +128,10 @@ async function scrapeOneStore(storeName, config, seen, playwrightLimit) {
 		error: null,
 		trackMissing: false,
 		runId,
+		products_list: [],
 	};
 
-	let products = [];
+	let products: ScrapedProduct[] = [];
 	try {
 		if (config.strategy === "FETCH" && config.public_fetching_url) {
 			stat.pages = 1;
@@ -131,7 +165,7 @@ async function scrapeOneStore(storeName, config, seen, playwrightLimit) {
 		}
 	} catch (e) {
 		stat.status = "error";
-		stat.error = e?.message ?? String(e);
+		stat.error = (e as Error)?.message ?? String(e);
 	}
 
 	stat.seconds = (Date.now() - started) / 1000;
@@ -146,7 +180,13 @@ async function scrapeOneStore(storeName, config, seen, playwrightLimit) {
 }
 
 // si falla fetch -> usa cheerio, si falla cheerio -> usa playwright, ya si falla playwright, realmente la pagina esta mal. 
-async function playwrightFallback(config, pages, seen, runId, playwrightLimit) {
+async function playwrightFallback(
+	config: StoreConfig,
+	pages: string[],
+	seen: Set<string>,
+	runId: number,
+	playwrightLimit: LimitFunction
+) {
 	return playwrightLimit(async () => {
 		const scraper = new PlaywrightScraping({ ...config, pages }, runId, seen, config.store_url, { rawHref: true });
 		const products = await scraper.scrapeProducts();
@@ -154,12 +194,17 @@ async function playwrightFallback(config, pages, seen, runId, playwrightLimit) {
 	});
 }
 
-const configId = (storeName) => storesInformation[storeName].store_id;
+const configId = (storeName: string) => storesInformation[storeName].store_id;
 
 // just info dump.
 
-function buildSummary(stats, disabledCount, ms, deleted) {
-	const sum = (k) => stats.reduce((a, s) => a + (s[k] || 0), 0);
+function buildSummary(
+	stats: StoreStat[],
+	disabledCount: number,
+	ms: number,
+	deleted: number | null
+) {
+	const sum = (k: "pages" | "pagesFailed" | "products" | "saved") => stats.reduce((a, s) => a + (s[k] || 0), 0);
 	return {
 		stores: stats.length,
 		disabled: disabledCount,
@@ -176,7 +221,7 @@ function buildSummary(stats, disabledCount, ms, deleted) {
 	};
 }
 
-async function writeSummary(s, stats) {
+async function writeSummary(s: ScrapeSummary, stats: StoreStat[]) {
 	console.log("\n================ SUMMARY ================");
 	console.log(
 		`stores: ${s.storesOk} ok, ${s.storesNoProducts} without products, ${s.storesError} errors (${s.disabled} disabled)\n` +

@@ -1,11 +1,12 @@
 import { Router } from "express";
-import { cacheInCdn } from "../utils/cdnCache.mjs";
-import { getStoreImage } from "../utils/images.mjs";
-import { sanitizeSearchQuery, sanitizeStoreId, sanitizeInteger } from "../utils/safeQuery.mjs";
-import { searchStores, getStoreWithProducts } from "../stores/queries.mjs";
+import { cacheInCdn } from "../utils/cdnCache.ts";
+import { getStoreImage } from "../utils/images.ts";
+import { sanitizeSearchQuery, sanitizeStoreId, sanitizeInteger } from "../utils/safeQuery.ts";
+import { searchStores, getStoreWithProducts } from "../stores/queries.ts";
+import type { Db } from "../../types/database.ts";
 
 //http://localhost:3000/stores/armytech?page=1 ... http://localhost:3000/stores/armytech?page=2
-export const createStoreRouter = ({ supabase }) => {
+export const createStoreRouter = ({ supabase }: { supabase: Db }) => {
 	const storesRouter = Router();
 
 	storesRouter.get("/images/:store_id", async (req, res) => {

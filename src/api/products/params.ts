@@ -9,12 +9,15 @@ import {
 	splitCapacities,
 	splitType,
 	toProvinceTags,
-} from "../utils/safeQuery.mjs";
+} from "../utils/safeQuery.ts";
+import type { Request } from "express";
 
 const MAX_PRICE = 22000000; // el producto más caro que vi es de 10m
 const STOCK_DAYS = 999; // ultima vez visto hace 5 días
 const MAX_LIMIT = 1000;
 const MAX_OFFSET = 100000;
+
+export type ProductParams = ReturnType<typeof parseProductParams>;
 
 /*
 ! filtros por:
@@ -33,7 +36,7 @@ todos:
 * categoria de producto <- No implementado en ningún lado xd
 * Marca de producto
 */
-export function parseProductParams(query) {
+export function parseProductParams(query: Request["query"]) {
 	const offset = sanitizeInteger(query.offset, { min: 0, max: MAX_OFFSET, fallback: 0 });
 	let limit = sanitizeInteger(query.limit, { min: 1, max: MAX_LIMIT, fallback: 20 });
 	if (limit > 30) {

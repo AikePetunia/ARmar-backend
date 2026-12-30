@@ -1,5 +1,7 @@
-import { getProductImage, getStoreImage } from "../utils/images.mjs";
-import { groupTags } from "../utils/safeQuery.mjs";
+import { getProductImage, getStoreImage } from "../utils/images.ts";
+import { groupTags, HOGAR } from "../utils/safeQuery.ts";
+import type { ProductParams } from "./params.ts";
+import type { Db, Product, Store } from "../../types/database.ts";
 
 export const MAX_MISSING = 999; // producto 10 veces que no se vio, "no esta en stock"
 
@@ -20,11 +22,29 @@ const PRODUCT_SELECT = `
 	)
 `;
 
+type ProductHit = Pick<
+	Product,
+	| "listing_id"
+	| "store_id"
+	| "product_url"
+	| "title_raw"
+	| "product_tags"
+	| "last_price"
+	| "has_image"
+	| "image_in_r2"
+	| "image_url"
+> & { stores: Pick<Store, "store_name" | "store_url" | "trust_factor"> | null };
+
 // todos los filtros menos los tags
-export function buildSearchQuery(supabase, params, select, withCount) {
+export function buildSearchQuery<Row>(
+	supabase: Db,
+	params: ProductParams,
+	select: string,
+	withCount: boolean
+) {
 	let query = supabase
 		.from("products")
-		.select(select, withCount ? { count: "exact" } : undefined)
+		.select<string, Row>(select, withCount ? { count: "exact" } : undefined)
 		.lt("missing", MAX_MISSING)
 		.gte("last_scraped_at", params.dateLimitIso);
 
@@ -51,7 +71,11 @@ export function buildSearchQuery(supabase, params, select, withCount) {
 		query = query.eq("store_id", params.storeId);
 	}
 	// la tienda tiene que tener al menos uno de los roles pedidos
-	if (params.roles.length > 0) {
+	if (params.roles.includes(HOGAR)) {
+		query = query.or(`store_role.ov.{${params.roles.join(",")}},tags.cs.{${HOGAR}}`, {
+			referencedTable: "stores",
+		});
+	} else if (params.roles.length > 0) {
 		query = query.overlaps("stores.store_role", params.roles);
 	}
 	if (params.provinceTags.length > 0) {
@@ -66,10 +90,10 @@ export function buildSearchQuery(supabase, params, select, withCount) {
 	return query;
 }
 
-export async function searchProducts(supabase, params) {
+export async function searchProducts(supabase: Db, params: ProductParams) {
 	const { tags, sort, offset, limit } = params;
 
-	let query = buildSearchQuery(supabase, params, PRODUCT_SELECT, true);
+	let query = buildSearchQuery<ProductHit>(supabase, params, PRODUCT_SELECT, true);
 	for (const group of groupTags(tags)) {
 		query = query.overlaps("product_tags", group);
 	}
@@ -90,7 +114,7 @@ export async function searchProducts(supabase, params) {
 }
 
 // al tener que esperar, promises, de awaits de tener imagenes en cloudflare, el obtener informacion de los productos hace que se tarde una locuta
-function toHit({ stores, ...product }) {
+function toHit({ stores, ...product }: ProductHit) {
 	return {
 		...product,
 		store_name: stores?.store_name ?? null,

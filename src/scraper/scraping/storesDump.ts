@@ -1,20 +1,23 @@
-import { storesInformation } from "../config/storesInformation.mjs";
+import { storesInformation } from "../config/storesInformation.ts";
 import { createClient } from "@supabase/supabase-js";
 import dotenv from "dotenv";
 import fs from "fs/promises";
+import type { Database, NewStore } from "../../types/database.ts";
 
 dotenv.config();
 
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY);
+const supabase = createClient<Database>(
+	process.env.SUPABASE_URL!,
+	process.env.SUPABASE_SECRET_KEY!
+);
 
 
 export async function storesDump() {
 	console.log("Writing all stores info to dump...");
-	let stores = [];
+	let stores: NewStore[] = [];
 	try {
 		for (const [siteKey, config] of Object.entries(storesInformation)) {
-			let store = {};
-			store = {
+			const store: NewStore = {
 				store_id: config.store_id,
 				store_name: config.store_name,
 				store_url: config.store_url,

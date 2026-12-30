@@ -5,13 +5,14 @@
 // ========================================================
 
 import * as cheerio from "cheerio";
-import axios from "axios";
+import axios, { type AxiosError } from "axios";
 import pLimit from "p-limit";
-import { parsePrice, hashCode, joinUrl, pickImageUrl, IMAGE_ATTRIBUTES } from "./utils/utils.mjs";
-// import { convertImage } from "./utils/convertAndUploadImage.mjs";
+import { parsePrice, hashCode, joinUrl, pickImageUrl, IMAGE_ATTRIBUTES } from "./utils/utils.ts";
+import type { ScrapedProduct, StoreConfig } from "../../types/scraper.ts";
+// import { convertImage } from "./utils/convertAndUploadImage.ts";
 export const PAGES_PER_STORE = 2;
 export const PAGE_DELAY_MS = 500;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const scraperClient = axios.create({
 	timeout: 30000, // 30 segundos máximo antes de abortar si el server no responde
@@ -25,12 +26,12 @@ const scraperClient = axios.create({
 
 
 // scrapea todas las paginas/categorias/urls de una tienda dada.
-export async function scrapeCheerioStore(config, seen, runId) {
+export async function scrapeCheerioStore(config: StoreConfig, seen: Set<string>, runId: number) {
 	const pageLimit = pLimit(PAGES_PER_STORE);
 	const pace = { delay: PAGE_DELAY_MS }; // se duplica si la tienda nos responde 429
 	const base = config.store_url;
 
-	const scrapePage = async (path) => {
+	const scrapePage = async (path: string) => {
 		const url = joinUrl(base, path);
 		let res = await cheerioAxiosScraping(url, base, config, seen, runId);
 		if (res.failed && (res.status === 429 || res.status === 503)) {
@@ -49,24 +50,24 @@ export async function scrapeCheerioStore(config, seen, runId) {
 		pagesFailed: failed.length,
 		failedStatuses: [...new Set(failed.map((r) => r.status ?? "timeout"))],
 		// 404/410: la página no existe, un navegador tampoco la va a encontrar
-		retryable: config.pages.filter((_, i) => results[i].failed && ![404, 410].includes(results[i].status)),
+		retryable: config.pages.filter((_, i) => results[i].failed && ![404, 410].includes(results[i].status!)),
 	};
 }
 
 // Scrapea una pagina de una categoria. 
 export async function cheerioAxiosScraping(
-	url,
-	store_base_url,
-	config,
-	seen = new Set(),
+	url: string,
+	store_base_url: string,
+	config: StoreConfig,
+	seen = new Set<string>(),
 	runId = Date.now()
-) {
+): Promise<{ products: ScrapedProduct[]; failed: boolean; status: number | null }> {
 	try {
 		const response = await scraperClient.get(url);
 		const html = response.data;
 
 		const $ = cheerio.load(html);
-		const products = [];
+		const products: ScrapedProduct[] = [];
 		const storeId = config.store_id;
 
 		const nodes = $(config.selectors.productWrapper).toArray();
@@ -108,8 +109,9 @@ export async function cheerioAxiosScraping(
 		return { products, failed: false, status: response.status };
 	} catch (error) {
 		// Axios guarda el status en error.response.status si el server respondió con error
-		const status = error.response ? error.response.status : null;
-		console.error(`[${status ?? "Network/Timeout"}] failed extracting ${url}: ${error.message}`);
+		const { response, message } = error as AxiosError;
+		const status = response ? response.status : null;
+		console.error(`[${status ?? "Network/Timeout"}] failed extracting ${url}: ${message}`);
 		return { products: [], failed: true, status };
 	}
 }

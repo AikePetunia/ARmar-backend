@@ -1,10 +1,11 @@
 import { Router } from "express";
-import { parseProductParams } from "../products/params.mjs";
-import { searchProducts } from "../products/search.mjs";
-import { getFacets } from "../products/facets.mjs";
-import { cacheInCdn } from "../utils/cdnCache.mjs";
+import { parseProductParams } from "../products/params.ts";
+import { searchProducts } from "../products/search.ts";
+import { getFacets } from "../products/facets.ts";
+import { cacheInCdn } from "../utils/cdnCache.ts";
+import type { Db } from "../../types/database.ts";
 
-export const createProductRouter = ({ supabase }) => {
+export const createProductRouter = ({ supabase }: { supabase: Db }) => {
 	const productController = Router();
 
 	productController.get("/", async (req, res) => {

@@ -1,4 +1,5 @@
-import { getProductImage, getStoreImage } from "../utils/images.mjs";
+import { getProductImage, getStoreImage } from "../utils/images.ts";
+import type { Db } from "../../types/database.ts";
 
 const STORE_SELECT = `
 	store_id,
@@ -18,7 +19,10 @@ const STORE_SELECT = `
 	)
 `;
 
-export async function searchStores(supabase, { userQ, offset, limit }) {
+export async function searchStores(
+	supabase: Db,
+	{ userQ, offset, limit }: { userQ: string; offset: number; limit: number }
+) {
 	let query = supabase
 		.from("stores")
 		.select("store_id, store_name, trust_factor", { count: "exact" });
@@ -43,7 +47,10 @@ export async function searchStores(supabase, { userQ, offset, limit }) {
 
 // dame los datos completos de la tienda y sus productos relacionados.
 // limitado a 10 productos.
-export async function getStoreWithProducts(supabase, { storeId, page }) {
+export async function getStoreWithProducts(
+	supabase: Db,
+	{ storeId, page }: { storeId: string; page: number }
+) {
 	//paginado
 	const limit = 150;
 	const from = (page - 1) * limit;
