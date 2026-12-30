@@ -1,6 +1,8 @@
 import { Router } from "express";
-import { getProductImage, getStoreImage } from "../utils/images.mjs";
+import { cacheInCdn } from "../utils/cdnCache.mjs";
+import { getStoreImage } from "../utils/images.mjs";
 import { sanitizeSearchQuery, sanitizeStoreId, sanitizeInteger } from "../utils/safeQuery.mjs";
+import { searchStores, getStoreWithProducts } from "../stores/queries.mjs";
 
 //http://localhost:3000/stores/armytech?page=1 ... http://localhost:3000/stores/armytech?page=2
 export const createStoreRouter = ({ supabase }) => {
@@ -21,40 +23,18 @@ export const createStoreRouter = ({ supabase }) => {
 	storesRouter.get("/", async (req, res) => {
 		try {
 			const userQ = sanitizeSearchQuery(req.query.q);
-			const currentOffset = sanitizeInteger(req.query.offset, {
-				min: 0,
-				max: 100000,
-				fallback: 0,
-			});
+			const offset = sanitizeInteger(req.query.offset, { min: 0, max: 100000, fallback: 0 });
 			const limit = 999;
+			const { hits, total } = await searchStores(supabase, { userQ, offset, limit });
 
-			let query = supabase
-				.from("stores")
-				.select("store_id, store_name, trust_factor", { count: "exact" });
-
-			if (userQ) {
-				query = query.ilike("store_name", `%${userQ}%`);
-			}
-
-			const { data, count, error } = await query
-				.order("trust_factor", { ascending: false, nullsFirst: false })
-				.order("store_id", { ascending: true })
-				.range(currentOffset, currentOffset + limit - 1);
-
-			if (error) throw error;
-
-			const enrichedHits = (data || []).map((store) => ({
-				...store,
-				store_image_url: getStoreImage(store.store_id),
-			}));
-
+			cacheInCdn(res);
 			res.json({
-				hits: enrichedHits,
+				hits,
 				query: userQ,
-				offset: currentOffset,
+				offset,
 				limit,
-				estimatedTotalHits: count ?? enrichedHits.length,
-				totalHits: count ?? enrichedHits.length,
+				estimatedTotalHits: total,
+				totalHits: total,
 			});
 		} catch (e) {
 			res.status(500).json({ error: "Error interno del servidor" });
@@ -67,57 +47,11 @@ export const createStoreRouter = ({ supabase }) => {
 			if (!storeId) {
 				return res.status(400).json({ error: "store_id inválido" });
 			}
-			//paginado
 			const page = sanitizeInteger(req.query.page, { min: 1, max: 100000, fallback: 1 });
-			const limit = 150;
-			const from = (page - 1) * limit;
-			const to = from + limit - 1;
 
-			//fecha para stock
-			const dateLimit = new Date();
-			dateLimit.setDate(dateLimit.getDate() - 3);
-			const dateLimitIso = dateLimit.toISOString();
-
-			// dame los datos completos de la tienda y sus productos relacionados.
-			// limitado a 10 productos.
-			const { data, error } = await supabase
-				.from("stores")
-				.select(
-					`
-					store_id,
-					store_name,
-					store_url,
-					trust_factor,
-					store_role,
-					tags,
-                products!fk_store (
-                    listing_id,
-					store_id,
-					has_image,
-					image_in_r2,
-                    product_url,
-                    title_raw,
-                    last_price
-                )
-            `
-				)
-				.eq("store_id", storeId)
-				.lt("products.missing", 50) // producto 5 veces que no se vio, "no existe".
-				.gte("products.last_scraped_at", dateLimitIso)
-				.range(from, to, { foreignTable: "products" })
-				.single();
-
-			if (error) throw error;
-
-			const enrichedData = {
-				...data,
-				store_image_url: getStoreImage(data.store_id),
-				products: (data.products || []).map((product) => ({
-					...product,
-					image_url: product.image_in_r2 ? getProductImage(product.listing_id) : null,
-				})),
-			};
-			res.json(enrichedData);
+			const store = await getStoreWithProducts(supabase, { storeId, page });
+			cacheInCdn(res);
+			res.json(store);
 		} catch (e) {
 			console.error("ERROR REAL DE SUPABASE:", e);
 			res.status(500).json({ error: "error interno del servidor" });
